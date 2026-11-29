@@ -27,9 +27,12 @@ This project is not affiliated with DeepSeek.
 - Captures the token URL from the DSH log
 - Stable short link: `http://<shortHost>:<shortPort>/` (no token in the URL)
 - The short link reads the current token URL from local state on every request
+- Colored, aligned `start`/`status` output that degrades cleanly and honors
+  `NO_COLOR`; `status --json` for scripts
 - Refuses to start a second `dsh web` instance
 - Runtime files live next to the script; the script does not write to `~/.dsh`
 - Local config and runtime state are gitignored
+- Zero runtime dependency beyond Node and tmux — the styling layer is built in
 
 ## Use cases
 
@@ -89,12 +92,22 @@ node dsh-web.js start
 Typical output:
 
 ```text
-started tmux session "dsh-web"
-short: http://127.0.0.1:8000/
-http://127.0.0.1:3080/?token=...
-logs:   node dsh-web.js logs -f
-attach: tmux attach -t dsh-web
+  ✔ started tmux session "dsh-web"
+
+  ✔ session    dsh-web · pane %0
+  ✔ endpoint   127.0.0.1:3080 · open
+  ✔ short      http://127.0.0.1:8000/ · open
+    logs       node dsh-web.js logs -f
+    attach     node dsh-web.js attach
+
+  token URL
+  http://127.0.0.1:3080/?token=...
+
+  • Bookmark the short link; it always redirects to the current token URL.
 ```
+
+The glyphs and colors are dropped automatically when the output is piped, so
+`node dsh-web.js start | grep http` still works.
 
 Open the short URL. It redirects to the token URL, the DSH server exchanges the
 token for a signed session cookie, and the clean `http://127.0.0.1:3080/`
@@ -127,6 +140,35 @@ all, keep using `node dsh-web.js ...`.
 | `node dsh-web.js logs [-f] [lines]` | Show the DSH log; `-f` follows it. Default is `logTailLines` (120). |
 | `node dsh-web.js attach` | Attach to the tmux session. Detach with `Ctrl+B`, then `D`. |
 
+`url` and `short` print a bare URL (no color, no labels) so they compose with
+`$(...)`:
+
+```bash
+xdg-open "$(node dsh-web.js short)"
+```
+
+## Output and colors
+
+Colors are enabled only when stdout is a terminal and degrade from truecolor to
+256 colors to the 16 basic colors. When output is piped or redirected, the CLI
+emits no escape sequences at all.
+
+| Control | Effect |
+| --- | --- |
+| `--no-color` | disable colors |
+| `--color` | force colors even when piped |
+| `NO_COLOR=1` | disable colors (any non-empty value) |
+| `FORCE_COLOR=1` / `2` / `3` | force 16 / 256 / truecolor |
+| `--ascii` | ASCII glyphs instead of `✔ ● ·` |
+| `DSH_WEBCTL_ASCII=1` | same as `--ascii` |
+| `status --json` | machine-readable status (paths, ports, pids, health) |
+
+`--color`/`--no-color` win over the environment, and `FORCE_COLOR` wins over
+`NO_COLOR`.
+
+`status` reports one of `running`, `degraded`, `stale`, `unmanaged`, or
+`stopped`, and suggests the next command when the instance needs attention.
+
 ## Configuration
 
 Copy the example and keep your local config out of git:
@@ -146,7 +188,7 @@ so it works from any current working directory.
 | `profile` | `web` | DSH profile. |
 | `cwd` | `~` | Working directory of the `dsh web` process; the default workspace for new sessions. |
 | `session` | `dsh-web` | tmux session name. |
-| `npxPath` | empty | Optional absolute path to npx when PATH does not contain it. |
+| `npxPath` | empty | Optional path to npx when PATH does not contain it. Relative paths resolve against this checkout. |
 | `shortHost` | empty | Address for the short link. Empty means use `host`. |
 | `shortPort` | `8000` | Port for the short link. Must differ from `port`. |
 | `startTimeoutMs` | `120000` | How long to wait for the DSH URL. |
@@ -226,7 +268,28 @@ host has other networks.
 ## Project structure and files
 
 ```text
-dsh-web.js
+dsh-web.js                 # entry point: parse argv, dispatch
+src/
+  cli.js                   # global options, command dispatch, error reporting
+  config.js                # dsh-web.config.json loading and validation
+  paths.js                 # config/state/log locations
+  state.js                 # atomic state read/write, 0700/0600 modes
+  tmux.js                  # tmux wrappers (exact session matching)
+  system.js                # /proc scan, pid/boot probes, port checks
+  logfile.js               # token-URL detection, log tailing
+  shortlink.js             # short-link lifecycle and the 302 server
+  launcher.js              # npx resolution and the `dsh web` command line
+  commands/
+    lifecycle.js           # start, stop, restart
+    inspect.js             # status (--json), url, short, logs, attach
+    redirect.js            # internal `redirect` server command
+    help.js                # --help text
+  ui/
+    style.js               # color depth detection, palette, ANSI painter
+    theme.js               # semantic styles
+    symbols.js             # Unicode/ASCII status glyphs
+    render.js              # aligned label/value output and messages
+test/                      # node:test suite (npm test)
 dsh-web.config.example.json
 dsh-web.config.json        # local, gitignored
 docs/README.zh-CN.md
@@ -238,13 +301,19 @@ docs/README.zh-CN.md
 and the short-link process. `dsh-web.log` contains the DSH and short-link
 output, including token URLs.
 
-The single-file layout is intentional. There is no build step and no runtime
-dependency beyond Node and tmux; `bin` points directly at `dsh-web.js`, so
-`npm link` is just a symlink to this checkout. The file is grouped into
-configuration, state/tmux helpers, log/URL helpers, the short-link process, DSH
-launch, commands, and the CLI entry point. If the tool grows tests or many more
-commands, those sections can become modules; for now, one auditable file keeps
-distribution simple.
+The layout is still dependency-free: every module is plain ESM, there is no
+build step, and `bin` points at the root `dsh-web.js`, so `npm link` remains a
+symlink to this checkout. `src/ui/style.js` is a deliberately small hand-rolled
+ANSI layer instead of a package such as chalk, because a fresh clone must run
+with `node dsh-web.js start` and nothing installed; the color layer is isolated
+there if you ever want to swap it for a library.
+
+Run the checks while developing — both work without installing anything:
+
+```bash
+npm test        # node:test suite
+npm run check   # syntax-check the entry point and every module
+```
 
 ## Troubleshooting
 

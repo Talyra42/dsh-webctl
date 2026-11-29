@@ -24,9 +24,11 @@
 - 从 DSH 日志里捕获 token URL
 - 稳定短链：`http://<shortHost>:<shortPort>/`，URL 里不含 token
 - 短链每次请求读取本地 state，302 到当前 token URL
+- 彩色的 `start`/`status` 对齐输出，支持 `NO_COLOR`，并提供 `status --json`
 - 拒绝启动第二个 `dsh web` 实例
 - 运行时文件放在脚本旁边；脚本不写 `~/.dsh`
 - 本地配置和运行时状态默认不进 git
+- 除 Node 和 tmux 外零运行时依赖；样式层自带，不引入第三方库
 
 ## 使用场景
 
@@ -73,12 +75,21 @@ node dsh-web.js start
 典型输出：
 
 ```text
-started tmux session "dsh-web"
-short: http://127.0.0.1:8000/
-http://127.0.0.1:3080/?token=...
-logs:   node dsh-web.js logs -f
-attach: tmux attach -t dsh-web
+  ✔ started tmux session "dsh-web"
+
+  ✔ session    dsh-web · pane %0
+  ✔ endpoint   127.0.0.1:3080 · open
+  ✔ short      http://127.0.0.1:8000/ · open
+    logs       node dsh-web.js logs -f
+    attach     node dsh-web.js attach
+
+  token URL
+  http://127.0.0.1:3080/?token=...
+
+  • Bookmark the short link; it always redirects to the current token URL.
 ```
+
+输出被管道接走时会自动去掉颜色，`node dsh-web.js start | grep http` 依然可用。
 
 打开短链。它会跳转到 token URL，DSH 用 token 换到签名 cookie，之后直接访问 `http://127.0.0.1:3080/` 即可。
 
@@ -106,6 +117,32 @@ dsh-webctl start
 | `node dsh-web.js logs [-f] [lines]` | 查看 DSH 日志；`-f` 跟随。默认 `logTailLines` 行（120）。 |
 | `node dsh-web.js attach` | 进入 tmux 会话。按 `Ctrl+B` 再按 `D` 退出。 |
 
+`url` 和 `short` 只打印裸 URL（无颜色、无标签），方便 `$(...)`：
+
+```bash
+xdg-open "$(node dsh-web.js short)"
+```
+
+## 输出与颜色
+
+只有在 stdout 是终端时才输出颜色，并按 truecolor → 256 色 → 16 色逐级降级。
+输出被管道接走或重定向时不输出任何转义序列。
+
+| 控制方式 | 效果 |
+| --- | --- |
+| `--no-color` | 关闭颜色 |
+| `--color` | 强制颜色（即使被管道接走） |
+| `NO_COLOR=1` | 关闭颜色（非空即可） |
+| `FORCE_COLOR=1` / `2` / `3` | 强制 16 / 256 / truecolor |
+| `--ascii` | 用 ASCII 符号代替 `✔ ● ·` |
+| `DSH_WEBCTL_ASCII=1` | 等同 `--ascii` |
+| `status --json` | 机器可读状态（路径、端口、pid、健康状态） |
+
+`--color`/`--no-color` 优先于环境变量；`FORCE_COLOR` 优先于 `NO_COLOR`。
+
+`status` 会给出 `running`、`degraded`、`stale`、`unmanaged`、`stopped` 之一，
+需要处理时还会给出下一步命令。
+
 ## 配置
 
 复制示例，并且不要把本地配置提交到 git：
@@ -124,7 +161,7 @@ cp dsh-web.config.example.json dsh-web.config.json
 | `profile` | `web` | DSH profile。 |
 | `cwd` | `~` | `dsh web` 进程的工作目录，也是新会话的默认工作区。 |
 | `session` | `dsh-web` | tmux 会话名。 |
-| `npxPath` | 空 | PATH 里找不到 npx 时，填绝对路径。 |
+| `npxPath` | 空 | PATH 里找不到 npx 时填路径；相对路径相对于本 checkout 解析。 |
 | `shortHost` | 空 | 短链监听地址。留空表示跟 `host` 一样。 |
 | `shortPort` | `8000` | 短链端口，必须和 `port` 不同。 |
 | `startTimeoutMs` | `120000` | 等待 DSH URL 的最长时间。 |
@@ -187,7 +224,28 @@ cp dsh-web.config.example.json dsh-web.config.json
 ## 项目结构与文件
 
 ```text
-dsh-web.js
+dsh-web.js                 # 入口：解析参数、分派命令
+src/
+  cli.js                   # 全局选项、命令分派、错误输出
+  config.js                # dsh-web.config.json 读取与校验
+  paths.js                 # 配置/状态/日志路径
+  state.js                 # state 原子读写，0700/0600 权限
+  tmux.js                  # tmux 封装（会话名精确匹配）
+  system.js                # /proc 扫描、pid/boot 探测、端口检查
+  logfile.js               # token URL 识别、日志 tail
+  shortlink.js             # 短链生命周期与 302 服务
+  launcher.js              # npx 解析与 `dsh web` 命令行拼装
+  commands/
+    lifecycle.js           # start、stop、restart
+    inspect.js             # status（--json）、url、short、logs、attach
+    redirect.js            # 内部 `redirect` 服务命令
+    help.js                # --help 文本
+  ui/
+    style.js               # 色深探测、调色板、ANSI 包装
+    theme.js               # 语义化样式
+    symbols.js             # Unicode/ASCII 状态符号
+    render.js              # 对齐的 label/value 输出与消息
+test/                      # node:test 测试（npm test）
 dsh-web.config.example.json
 dsh-web.config.json        # 本地，gitignored
 docs/README.zh-CN.md
@@ -197,7 +255,14 @@ docs/README.zh-CN.md
 
 `state.json` 记录 tmux 会话/pane、当前 token URL、boot ID 和短链进程。`dsh-web.log` 包含 DSH 和短链输出，也包含 token URL。
 
-单文件布局是有意的：没有构建步骤，除 Node 和 tmux 外没有运行时依赖；`bin` 直接指向 `dsh-web.js`，所以 `npm link` 只是把当前 checkout 软链到全局 bin。文件内部按配置、状态/tmux、日志/URL、短链进程、DSH 启动、命令和 CLI 入口分区。以后如果加了测试或大量新命令，再把对应分区拆成模块；现在保持一个可审计的文件，分发更简单。
+布局依然零依赖：所有模块都是普通 ESM，没有构建步骤，`bin` 仍指向根目录的 `dsh-web.js`，所以 `npm link` 仍然只是把当前 checkout 软链到全局 bin。`src/ui/style.js` 是刻意手写的小型 ANSI 层，而不是 chalk 这类依赖，因为新 clone 必须能直接 `node dsh-web.js start` 而无需安装任何东西；如果以后想换库，只需要改这一层。
+
+开发时的检查命令，同样不需要安装依赖：
+
+```bash
+npm test        # node:test 测试
+npm run check   # 语法检查入口和所有模块
+```
 
 ## 故障排查
 
