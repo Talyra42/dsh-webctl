@@ -9,6 +9,12 @@ token URL on every start, and stops when its terminal closes. `dsh-webctl` wraps
 it in a detached tmux session, captures the token URL, and gives you a
 bookmarkable short URL that always redirects to the current token URL.
 
+The DSH payload is vendored inside the checkout. `vendor/` holds the installed
+tree, npm's tarball cache, and a single-file snapshot, so a reinstall of the OS
+or a cleared npm cache no longer costs a download. `start` never runs npm and
+never touches the network: it executes
+`vendor/dsh/current/node_modules/@deepseek-ai/dsh/lib/bin.js` directly.
+
 This project is not affiliated with DeepSeek.
 
 ## At a glance
@@ -19,6 +25,7 @@ This project is not affiliated with DeepSeek.
 | URL | a new token URL on every start | captured token URL plus a stable short link |
 | Logs | terminal scrollback | log file, `logs`, `attach` |
 | Control | manual | `start`, `stop`, `restart`, `status` |
+| Runtime | fetched by npx on every start | installed under `vendor/`, no npm at start |
 
 ## Features
 
@@ -27,12 +34,16 @@ This project is not affiliated with DeepSeek.
 - Captures the token URL from the DSH log
 - Stable short link: `http://<shortHost>:<shortPort>/` (no token in the URL)
 - The short link reads the current token URL from local state on every request
+- DSH installed under `vendor/` in this checkout, not in the user's npm cache
+- `start` runs the vendored tree directly: no npm and no registry round-trip
+- A 224 MB snapshot under `vendor/dist/` restores a tree in about two seconds
+- The version is pinned; `update` is the only command that moves it
 - Colored, aligned `start`/`status` output that degrades cleanly and honors
   `NO_COLOR`; `status --json` for scripts
 - Refuses to start a second `dsh web` instance
 - Runtime files live next to the script; the script does not write to `~/.dsh`
 - Local config and runtime state are gitignored
-- Zero runtime dependency beyond Node and tmux — the styling layer is built in
+- No global install and no npm at start — the styling layer is built in
 
 ## Use cases
 
@@ -52,6 +63,12 @@ The token changes on every start; the short URL does not. Keep `shortHost` and
 `shortPort` stable and bookmark it. The redirect process reads the current token
 URL from local state on every request.
 
+### Survive a reinstall or a cache wipe
+The runtime lives in the checkout. Keep the checkout on a data disk you keep,
+and a reinstall of the OS — or `npm cache clean --force` — no longer triggers a
+download. `start` reuses `vendor/` and falls back to the snapshot before it ever
+tries the network.
+
 ### Share on a trusted LAN
 Bind `host` to the host's LAN address and open the short URL from a phone or
 another computer on the same network. The short link is not an authentication
@@ -68,15 +85,15 @@ interface and advertises the short URL.
 - Not a VPN, reverse proxy, or tunnel. It does not add TLS or authentication.
 - Not a boot service. A host reboot stops the tmux session; use a systemd user
   unit if you need persistence.
-- Not a DSH plugin. It shells out to `dsh web` and does not modify DSH itself.
+- Not a DSH plugin. It boots DSH from a vendored tree and does not modify DSH itself.
 
 ## Requirements
 
 - Linux (the script uses `/proc` and tmux)
-- Node.js >= 20.11
+- Node.js >= 24.9.0 (DSH's own engine requirement)
 - tmux
-- npx (shipped with npm/Node; or set `npxPath`)
-- The DSH package is fetched by npx; no global install is required
+- npm (used by `install` and `update` only; `start` never runs it)
+- `tar` (snapshots)
 
 ## Quick start
 
@@ -89,12 +106,18 @@ cp dsh-web.config.example.json dsh-web.config.json
 node dsh-web.js start
 ```
 
+The first `start` downloads and extracts DSH into `vendor/` (about 280 MB, one
+to two minutes) and keeps a snapshot under `vendor/dist/`. Later starts are
+offline. Run `node dsh-web.js install` first if you want the download to happen
+separately from the session start.
+
 Typical output:
 
 ```text
   ✔ started tmux session "dsh-web"
 
   ✔ session    dsh-web · pane %0
+  ✔ runtime    0.2.2-rc.5 · vendor/dsh/0.2.2-rc.5
   ✔ endpoint   127.0.0.1:3080 · open
   ✔ short      http://127.0.0.1:8000/ · open
     logs       node dsh-web.js logs -f
@@ -134,7 +157,11 @@ all, keep using `node dsh-web.js ...`.
 | `node dsh-web.js start` | Start DSH in a detached tmux session and start the short link. If the session is already running, ensure the short link and print the URLs. |
 | `node dsh-web.js stop` | Send Ctrl+C to the session, fall back to `kill-session`, stop the short link, and remove state. |
 | `node dsh-web.js restart` | Stop, then start. |
-| `node dsh-web.js status` | Show session, pane, ports, the token URL, and the short link. |
+| `node dsh-web.js status` | Show session, pane, runtime, ports, the token URL, and the short link. |
+| `node dsh-web.js install [--offline] [--force] [--no-archive]` | Build the pinned DSH tree under `vendor/`. Safe to repeat; `--offline` uses only `vendor/cache`. |
+| `node dsh-web.js update [version]` | Install the latest release (or `version`), activate it, and move the pin in the config. |
+| `node dsh-web.js runtime [--json]` | Show the active version, tree path, snapshot, cache, and installed versions. |
+| `node dsh-web.js prune [--keep n] [--cache] [--all]` | Delete old trees and orphan snapshots; `--cache` also drops the npm cache. |
 | `node dsh-web.js url` | Print the current token URL. Treat it as a secret. |
 | `node dsh-web.js short` | Print the token-free short URL. |
 | `node dsh-web.js logs [-f] [lines]` | Show the DSH log; `-f` follows it. Default is `logTailLines` (120). |
@@ -184,15 +211,20 @@ so it works from any current working directory.
 | --- | --- | --- |
 | `host` | `127.0.0.1` | Address passed to `dsh web --host`. Must be a concrete local IP; wildcard addresses are rejected by DSH. |
 | `port` | `3080` | DSH Web UI port. |
-| `package` | `@deepseek-ai/dsh@latest` | Package spec passed to npx. Pin a version for reproducible starts. |
+| `package` | `@deepseek-ai/dsh` | Package name. It may not carry a version when `version` is set. |
+| `version` | `0.2.2-rc.5` | Exact DSH release to run. Ranges and tags are rejected; `update` moves the pin. |
+| `registry` | `https://registry.npmjs.org` | Registry used by `install` and `update`. |
 | `profile` | `web` | DSH profile. |
 | `cwd` | `~` | Working directory of the `dsh web` process; the default workspace for new sessions. |
 | `session` | `dsh-web` | tmux session name. |
-| `npxPath` | empty | Optional path to npx when PATH does not contain it. Relative paths resolve against this checkout. |
+| `npmPath` | empty | Optional path to npm for installs; `start` never runs npm. Relative paths resolve against this checkout. |
 | `shortHost` | empty | Address for the short link. Empty means use `host`. |
 | `shortPort` | `8000` | Port for the short link. Must differ from `port`. |
+| `autoInstall` | `true` | Install the pinned version on `start` when `vendor/` is empty. |
+| `archive` | `true` | Keep a single-file snapshot under `vendor/dist/`. |
 | `startTimeoutMs` | `120000` | How long to wait for the DSH URL. |
 | `stopTimeoutMs` | `15000` | How long to wait for Ctrl+C before killing the tmux session. |
+| `installTimeoutMs` | `600000` | How long an npm install may take before it is abandoned. |
 | `logTailLines` | `120` | Default number of lines for `logs`. |
 | `extraArgs` | `[]` | Extra arguments appended to the `dsh web` command. |
 
@@ -200,6 +232,8 @@ Example for local-only access:
 
 ```json
 {
+  "package": "@deepseek-ai/dsh",
+  "version": "0.2.2-rc.5",
   "host": "127.0.0.1",
   "port": 3080,
   "shortPort": 8000
@@ -210,20 +244,26 @@ Example for local-only access:
 
 1. `start` checks for another `dsh web` process, checks the DSH and short-link
    ports, and verifies `cwd`.
-2. It creates a detached tmux session and runs:
+2. It resolves the pinned runtime, cheapest source first: the active tree
+   `vendor/dsh/current`, an installed tree for the pinned version, a snapshot
+   under `vendor/dist/`, and finally `npm install` into `vendor/` (only when
+   `autoInstall` is on). npm's cache is `vendor/cache`, so that last step can
+   also run with `--offline`.
+3. It creates a detached tmux session and runs:
 
    ```text
-   npx --yes <package> <profile> --host <host> --port <port> --no-open
+   node vendor/dsh/current/node_modules/@deepseek-ai/dsh/lib/bin.js \
+     <profile> --host <host> --port <port> --no-open
    ```
 
    Output is appended to `.dsh-web/dsh-web.log` through `tee`.
-3. The script watches the log for the `dsh web: <url>` line and writes
-   `.dsh-web/state.json`.
-4. It starts a small redirect process (`node dsh-web.js redirect`) that binds
+4. The script watches the log for the `dsh web: <url>` line and writes
+   `.dsh-web/state.json`, including the runtime version it started.
+5. It starts a small redirect process (`node dsh-web.js redirect`) that binds
    `shortHost:shortPort`. Every request reads `state.json` and returns a `302`
    to the current token URL.
-5. `stop` sends Ctrl+C to the pane, kills the session if necessary, stops the
-   redirect process, and removes state. The log is kept.
+6. `stop` sends Ctrl+C to the pane, kills the session if necessary, stops the
+   redirect process, and removes state. The runtime and the log are kept.
 
 The short link is not a proxy. After the 302, the browser talks directly to the
 DSH server; the redirect process is no longer in the request path.
@@ -260,6 +300,10 @@ host has other networks.
   mode `0700` and `state.json`/`dsh-web.log` with mode `0600`.
 - `.dsh-web/` and `dsh-web.config.json` are gitignored. Keep them out of the
   repository.
+- `vendor/` is gitignored too. It holds third-party code and npm's cache, not
+  your data; it is large (about 1.2 GB per installed version plus a 224 MB
+  snapshot), so keep it out of commits and backups unless you want the offline
+  copy.
 - The DSH agent can run tools with your user's permissions. A compromised
   browser or VM should be treated as a host-security problem.
 - This tool does not move DSH's profile or session data. DSH itself still uses
@@ -272,16 +316,18 @@ dsh-web.js                 # entry point: parse argv, dispatch
 src/
   cli.js                   # global options, command dispatch, error reporting
   config.js                # dsh-web.config.json loading and validation
-  paths.js                 # config/state/log locations
+  paths.js                 # config/state/log/vendor locations
   state.js                 # atomic state read/write, 0700/0600 modes
   tmux.js                  # tmux wrappers (exact session matching)
   system.js                # /proc scan, pid/boot probes, port checks
   logfile.js               # token-URL detection, log tailing
   shortlink.js             # short-link lifecycle and the 302 server
-  launcher.js              # npx resolution and the `dsh web` command line
+  runtime.js               # vendored runtime: install, activate, snapshot, prune
+  launcher.js              # the `dsh web` command line
   commands/
     lifecycle.js           # start, stop, restart
     inspect.js             # status (--json), url, short, logs, attach
+    runtime.js             # install, update, runtime, prune
     redirect.js            # internal `redirect` server command
     help.js                # --help text
   ui/
@@ -295,15 +341,22 @@ dsh-web.config.json        # local, gitignored
 docs/README.zh-CN.md
 .dsh-web/state.json        # 0600
 .dsh-web/dsh-web.log       # 0600
+vendor/                    # gitignored runtime payload
+  dsh/<version>/           # extracted tree (node_modules, lockfile, manifest)
+  dsh/current -> <version> # relative symlink, what start runs
+  cache/                   # npm tarball cache, for --offline installs
+  dist/*.tar.gz            # single-file snapshots
+  install.log              # npm output from the last install
 ```
 
-`state.json` records the tmux session/pane, the current token URL, the boot ID,
-and the short-link process. `dsh-web.log` contains the DSH and short-link
+`state.json` records the tmux session/pane, the current token URL, the runtime
+version that was started, the boot ID, and the short-link process. `dsh-web.log` contains the DSH and short-link
 output, including token URLs.
 
-The layout is still dependency-free: every module is plain ESM, there is no
-build step, and `bin` points at the root `dsh-web.js`, so `npm link` remains a
-symlink to this checkout. `src/ui/style.js` is a deliberately small hand-rolled
+`dsh-webctl` itself is still dependency-free: every module is plain ESM, there
+is no build step, and `bin` points at the root `dsh-web.js`, so `npm link`
+remains a symlink to this checkout. The only heavy payload is the vendored DSH
+tree, and it is installed by `install`/`update`, never at runtime. `src/ui/style.js` is a deliberately small hand-rolled
 ANSI layer instead of a package such as chalk, because a fresh clone must run
 with `node dsh-web.js start` and nothing installed; the color layer is isolated
 there if you ever want to swap it for a library.
@@ -321,10 +374,18 @@ npm run check   # syntax-check the entry point and every module
   DSH first. The script only manages its own tmux session.
 - **Short port already in use** — stop the process using it or change
   `shortPort`.
-- **The first start is slow** — `npx @latest` may need to resolve and install
-  the package into the npx cache. Later starts are usually much faster. Pin
-  `package` if you want reproducible, cache-friendly starts.
-- **`npx not found`** — set `npxPath` to the absolute npx path.
+- **The first start is slow** — it downloads and extracts DSH into `vendor/`
+  (about 280 MB, one to two minutes). Run `install` first to keep the download
+  out of the start path; later starts are offline.
+- **`npm not found`** — set `npmPath`. npm is only needed by `install` and
+  `update`.
+- **`vendor/` was deleted** — `start` restores it from `vendor/dist/*.tar.gz`
+  in about two seconds, or reinstalls from the registry when the snapshot is
+  gone too.
+- **Disk usage is high** — one tree is about 1.2 GB. `prune --keep 1` drops old
+  versions; `prune --keep 1 --cache` also drops the 280 MB npm cache.
+- **`update` changed the pin but the session still serves the old version** —
+  run `restart`. `status` warns while the running version and the pin differ.
 - **Short link is closed** — run `start` again; it re-creates the redirect for
   an already running DSH session.
 - **DSH exited during startup** — run `logs`; the tail of the log is printed on
@@ -333,6 +394,8 @@ npm run check   # syntax-check the entry point and every module
 ## Limitations
 
 - Linux only; tmux is required.
+- One installed runtime is about 1.2 GB, plus a 224 MB snapshot. `prune` keeps
+  that bounded.
 - No boot-time persistence. If you need that, run the same command from a
   systemd user unit after the graphical session starts.
 - The short link has no authentication by design; it is meant for a trusted
