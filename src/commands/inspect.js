@@ -14,6 +14,7 @@ import { NAME, VERSION, usageName } from '../meta.js';
 import { readState } from '../state.js';
 import { attachSession, hasSession, sessionPaneInfo } from '../tmux.js';
 import { currentBootId, isOurRedirect, isPortOpen } from '../system.js';
+import { activeRuntime } from '../runtime.js';
 import { shortBindHost, shortUrlOf } from '../shortlink.js';
 import { formatAge, formatBytes } from '../text.js';
 import { displayPath, kv, message, title } from '../ui/render.js';
@@ -55,6 +56,7 @@ async function buildStatus(cfg) {
   const shortAlive = Boolean(
     state?.shortPid && isOurRedirect(state.shortPid) && (!state.bootId || state.bootId === currentBootId()),
   );
+  const active = activeRuntime();
 
   const [endpointOpen, shortOpen] = await Promise.all([
     isPortOpen(host, port),
@@ -76,6 +78,11 @@ async function buildStatus(cfg) {
     shortAlive,
     shortOpen,
     shortUrl: state?.shortUrl || shortUrlOf(cfg),
+    runtime: {
+      active,
+      configured: cfg.version,
+      running: state?.runtimeVersion ?? null,
+    },
     health,
   };
 }
@@ -107,6 +114,11 @@ function warningsFor(info) {
   const warnings = [];
   if (info.bootChanged) warnings.push('state is from a previous boot; it will be treated as stale');
   if (info.paneChanged) warnings.push(`pane pid changed from ${info.state.panePid} to ${info.pane.pid}`);
+  if (info.runtime.running && info.runtime.running !== info.runtime.configured) {
+    warnings.push(
+      `running DSH ${info.runtime.running}, but the config pins ${info.runtime.configured}; run "restart" to apply`,
+    );
+  }
   return warnings;
 }
 
@@ -135,6 +147,14 @@ export async function status(cfg, { json = false } = {}) {
         alive: info.shortAlive,
         open: info.shortOpen,
       },
+      runtime: {
+        package: cfg.package,
+        configured: info.runtime.configured,
+        active: info.runtime.active ? info.runtime.active.version : null,
+        running: info.runtime.running,
+        dir: info.runtime.active ? info.runtime.active.dir : null,
+        bin: info.runtime.active ? info.runtime.active.bin : null,
+      },
       url: state?.url ?? null,
       log: { path: LOG_PATH, size: logSize },
       config: { path: CONFIG_PATH, present: configExists() },
@@ -162,6 +182,17 @@ export async function status(cfg, { json = false } = {}) {
               )
             : ''
         }`,
+      },
+      {
+        label: 'runtime',
+        glyph: info.runtime.active ? ok : idle,
+        value: info.runtime.active
+          ? `${info.runtime.active.version} ${theme.dim(sym('sep'))} ${theme.dim(displayPath(info.runtime.active.dir))}${
+              info.runtime.active.version !== info.runtime.configured
+                ? theme.dim(` ${sym('sep')} pinned ${info.runtime.configured}`)
+                : ''
+            }`
+          : `${theme.dim('not installed')} ${theme.dim(sym('sep'))} pinned ${info.runtime.configured}`,
       },
       {
         label: 'endpoint',

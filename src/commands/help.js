@@ -5,7 +5,7 @@
  * (`node dsh-web.js` vs a linked `dsh-webctl`) stay accurate.
  */
 
-import { CONFIG_PATH, LOG_PATH, STATE_PATH } from '../paths.js';
+import { CONFIG_PATH, LOG_PATH, STATE_PATH, VENDOR_DIR } from '../paths.js';
 import { NAME, VERSION, usageName } from '../meta.js';
 import { padVisible } from '../text.js';
 import { displayPath } from '../ui/render.js';
@@ -16,6 +16,10 @@ const COMMANDS = [
   ['stop', 'stop DSH and the short link'],
   ['restart', 'stop, then start'],
   ['status', 'show session, ports, URL and short-link state'],
+  ['install', 'build the pinned DSH runtime under vendor/'],
+  ['update [version]', 'install a newer DSH and move the pin in the config'],
+  ['runtime', 'show the active runtime, snapshot and cache'],
+  ['prune [--keep n] [--cache]', 'delete old runtimes and optionally the npm cache'],
   ['url', 'print the current token URL (treat it as a secret)'],
   ['short', 'print the token-free short URL'],
   ['logs [-f] [lines]', 'show the DSH log; -f follows it'],
@@ -26,7 +30,10 @@ const OPTIONS = [
   ['--no-color', 'disable ANSI colors'],
   ['--color', 'force ANSI colors, even when piped'],
   ['--ascii', 'use ASCII symbols instead of Unicode'],
-  ['--json', 'machine-readable output (status)'],
+  ['--json', 'machine-readable output (status, runtime)'],
+  ['--offline', 'install from vendor/cache only (install)'],
+  ['--force', 'reinstall even when the version is present (install)'],
+  ['--no-archive', 'skip the single-file snapshot (install)'],
   ['-h, --help', 'show this help'],
   ['-v, --version', 'show the version'],
 ];
@@ -61,6 +68,7 @@ export function helpText() {
     ['config', displayPath(CONFIG_PATH)],
     ['state', displayPath(STATE_PATH)],
     ['log', displayPath(LOG_PATH)],
+    ['vendor', displayPath(VENDOR_DIR)],
   ]));
   lines.push('');
 
@@ -71,8 +79,9 @@ export function helpText() {
     ['DSH_WEBCTL_ASCII', 'set to 1 to force ASCII symbols'],
   ]));
   lines.push('');
-  lines.push(`  ${theme.dim('The short URL is token-free and 302s to the current token URL. Runtime files')}`);
-  lines.push(`  ${theme.dim('stay next to this script; DSH keeps its profile and session data in ~/.dsh.')}`);
+  lines.push(`  ${theme.dim('The short URL is token-free and 302s to the current token URL. The DSH runtime')}`);
+  lines.push(`  ${theme.dim('and its npm cache live under vendor/ in this checkout; DSH keeps its profile')}`);
+  lines.push(`  ${theme.dim('and session data in ~/.dsh.')}`);
 
   return lines.join('\n');
 }

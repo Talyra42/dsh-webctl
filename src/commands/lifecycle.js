@@ -15,8 +15,9 @@ import { hasSession, killSession, sendCtrlC, sessionPaneInfo, setSessionOptions,
 import { currentBootId, isPortOpen, isOurRedirect, scanDshWeb, sleep } from '../system.js';
 import { shortBindHost, shortUrlOf, startShort, stopShort } from '../shortlink.js';
 import { findUrl, readChunk, tail } from '../logfile.js';
-import { buildCommand, resolveNpx } from '../launcher.js';
-import { kv, message, note } from '../ui/render.js';
+import { buildCommand } from '../launcher.js';
+import { activeRuntime, ensureRuntime } from '../runtime.js';
+import { displayPath, kv, message, note } from '../ui/render.js';
 import { theme } from '../ui/theme.js';
 import { sym } from '../ui/symbols.js';
 
@@ -26,7 +27,7 @@ import { sym } from '../ui/symbols.js';
  * Ports are probed here rather than trusted from state so the output reflects
  * reality at the moment it is printed.
  */
-async function printRunning(cfg, state, { resumed = false, shortWarning = null } = {}) {
+async function printRunning(cfg, state, { resumed = false, shortWarning = null, runtime = null } = {}) {
   const pane = sessionPaneInfo(state.session);
   const host = state.host ?? cfg.host;
   const port = state.port ?? cfg.port;
@@ -35,6 +36,9 @@ async function printRunning(cfg, state, { resumed = false, shortWarning = null }
   const shortOpen = await isPortOpen(shortBindHost(cfg), cfg.shortPort);
   const ok = theme.success(sym('ok'));
   const bad = theme.warn(sym('warn'));
+  const runtimeValue = runtime
+    ? `${runtime.version} ${theme.dim(sym('sep'))} ${theme.dim(displayPath(runtime.dir))}`
+    : `${cfg.version} ${theme.dim(sym('sep'))} ${theme.dim('not installed')}`;
 
   const lines = [
     message(
@@ -50,6 +54,11 @@ async function printRunning(cfg, state, { resumed = false, shortWarning = null }
         label: 'session',
         glyph: ok,
         value: `${state.session}${pane?.id ? theme.dim(` ${sym('sep')} pane ${pane.id}`) : ''}`,
+      },
+      {
+        label: 'runtime',
+        glyph: runtime ? ok : bad,
+        value: runtimeValue,
       },
       {
         label: 'endpoint',
@@ -69,6 +78,10 @@ async function printRunning(cfg, state, { resumed = false, shortWarning = null }
     lines.push('');
     lines.push(`  ${theme.dim('token URL')}`);
     lines.push(`  ${theme.url(state.url)}`);
+  }
+  if (state.runtimeVersion && state.runtimeVersion !== cfg.version) {
+    lines.push('');
+    lines.push(message('warn', `running ${state.runtimeVersion}, but config pins ${cfg.version}; restart to apply`));
   }
   lines.push('');
   lines.push(note('Bookmark the short link; it always redirects to the current token URL.'));
@@ -96,7 +109,7 @@ async function resume(cfg, state) {
     shortWarning = error.message;
   }
 
-  await printRunning(cfg, state, { resumed: true, shortWarning });
+  await printRunning(cfg, state, { resumed: true, shortWarning, runtime: activeRuntime() });
   return 0;
 }
 
@@ -141,8 +154,10 @@ export async function start(cfg) {
     throw new Error(`config.cwd is not a directory: ${cfg.cwd}`);
   }
 
-  const npx = resolveNpx(cfg);
-  const command = buildCommand(cfg, npx);
+  const runtime = ensureRuntime(cfg, {
+    onStatus: (text) => console.log(message('info', text)),
+  });
+  const command = buildCommand(cfg, runtime.bin);
   const offset = fs.statSync(LOG_PATH).size;
 
   const launched = tmux(['new-session', '-d', '-s', cfg.session, '-c', cfg.cwd, '--', '/bin/bash', '-c', command]);
@@ -190,6 +205,7 @@ export async function start(cfg) {
       port: cfg.port,
       cwd: cfg.cwd,
       package: cfg.package,
+      runtimeVersion: runtime.version,
       bootId: currentBootId(),
       startedAt: new Date().toISOString(),
     };
@@ -222,7 +238,7 @@ export async function start(cfg) {
 
   // Printing happens after the cleanup window so a rendering bug can never
   // tear down a session that is already running.
-  await printRunning(cfg, nextState, { resumed: false, shortWarning });
+  await printRunning(cfg, nextState, { resumed: false, shortWarning, runtime });
   return 0;
 }
 

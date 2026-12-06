@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULTS, loadConfig } from '../src/config.js';
+import { DEFAULTS, loadConfig, normalizePackageSpec, setConfigVersion } from '../src/config.js';
 import { SCRIPT_DIR } from '../src/paths.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +29,10 @@ test('defaults apply when the config file is missing', (t) => {
   assert.equal(cfg.shortPort, DEFAULTS.shortPort);
   assert.equal(cfg.session, DEFAULTS.session);
   assert.equal(cfg.cwd, os.homedir());
+  assert.equal(cfg.package, '@deepseek-ai/dsh');
+  assert.match(cfg.version, /^\d+\.\d+\.\d+/);
+  assert.equal(cfg.autoInstall, true);
+  assert.equal(cfg.archive, true);
   assert.deepEqual(cfg.extraArgs, []);
 });
 
@@ -38,7 +42,8 @@ test('config values override defaults and extra keys are ignored', (t) => {
     host: ' 192.168.8.1 ',
     port: 4000,
     shortPort: 4001,
-    package: ' @deepseek-ai/dsh@0.9.0 ',
+    package: '@deepseek-ai/dsh',
+    version: '0.9.0',
     shortHost: ' 10.0.0.5 ',
     extraArgs: ['--verbose'],
   });
@@ -47,9 +52,40 @@ test('config values override defaults and extra keys are ignored', (t) => {
   assert.equal(cfg.host, '192.168.8.1');
   assert.equal(cfg.port, 4000);
   assert.equal(cfg.shortPort, 4001);
-  assert.equal(cfg.package, '@deepseek-ai/dsh@0.9.0');
+  assert.equal(cfg.package, '@deepseek-ai/dsh');
+  assert.equal(cfg.version, '0.9.0');
   assert.equal(cfg.shortHost, '10.0.0.5');
   assert.deepEqual(cfg.extraArgs, ['--verbose']);
+});
+
+test('a legacy pinned package spec still works', (t) => {
+  const cfg = loadConfig(tempConfig(t, { package: ' @deepseek-ai/dsh@0.9.0 ' }));
+  assert.equal(cfg.package, '@deepseek-ai/dsh');
+  assert.equal(cfg.version, '0.9.0');
+});
+
+test('tags and ranges are rejected because the runtime is a snapshot', (t) => {
+  assert.throws(
+    () => loadConfig(tempConfig(t, { package: '@deepseek-ai/dsh@latest' })),
+    /exact version .*update/,
+  );
+  assert.throws(() => loadConfig(tempConfig(t, { version: 'latest' })), /exact version/);
+  assert.throws(() => loadConfig(tempConfig(t, { version: '^0.2.0' })), /exact version/);
+});
+
+test('package may not carry a version when config.version is set', (t) => {
+  assert.throws(
+    () => loadConfig(tempConfig(t, { package: '@deepseek-ai/dsh@0.9.0', version: '1.0.0' })),
+    /bare package name/,
+  );
+});
+
+test('normalizePackageSpec accepts scoped names and rejects nonsense', () => {
+  assert.deepEqual(normalizePackageSpec('@scope/pkg', '1.2.3'), { name: '@scope/pkg', version: '1.2.3' });
+  assert.deepEqual(normalizePackageSpec('pkg@1.2.3-rc.1'), { name: 'pkg', version: '1.2.3-rc.1' });
+  assert.throws(() => normalizePackageSpec('', undefined), /non-empty/);
+  assert.throws(() => normalizePackageSpec('@scope/pkg', ''), /exact DSH version/);
+  assert.throws(() => normalizePackageSpec('@scope/pkg', '1.2'), /exact version/);
 });
 
 test('cwd expands ~ and resolves relative paths against the checkout', (t) => {
@@ -79,16 +115,21 @@ test('invalid fields are rejected with the field name', (t) => {
     [{ port: 0 }, /config\.port/],
     [{ port: 70000 }, /config\.port/],
     [{ package: '   ' }, /config\.package/],
+    [{ registry: 'ftp://example' }, /config\.registry/],
+    [{ registry: '' }, /config\.registry/],
     [{ profile: '' }, /config\.profile/],
     [{ session: 'bad name' }, /config\.session/],
     [{ cwd: '' }, /config\.cwd/],
-    [{ npxPath: 5 }, /config\.npxPath/],
+    [{ npmPath: 5 }, /config\.npmPath/],
     [{ shortHost: null }, /config\.shortHost/],
     [{ shortPort: 0 }, /config\.shortPort/],
     [{ port: 5000, shortPort: 5000 }, /config\.shortPort must differ/],
     [{ startTimeoutMs: 10 }, /config\.startTimeoutMs/],
     [{ stopTimeoutMs: 10 }, /config\.stopTimeoutMs/],
+    [{ installTimeoutMs: 10 }, /config\.installTimeoutMs/],
     [{ logTailLines: 0 }, /config\.logTailLines/],
+    [{ autoInstall: 'yes' }, /config\.autoInstall/],
+    [{ archive: 1 }, /config\.archive/],
     [{ extraArgs: [1] }, /config\.extraArgs/],
   ];
 
@@ -103,4 +144,33 @@ test('the example config is valid', () => {
   const cfg = loadConfig(example);
   assert.equal(cfg.port, 3080);
   assert.equal(cfg.shortPort, 8000);
+  assert.equal(cfg.package, '@deepseek-ai/dsh');
+  assert.match(cfg.version, /^\d+\.\d+\.\d+/);
+});
+
+test('setConfigVersion edits only the pin and keeps the rest of the file', (t) => {
+  const file = tempConfig(t, {
+    _doc: ['keep me'],
+    host: '10.0.0.1',
+    package: '@deepseek-ai/dsh',
+    version: '0.2.0',
+    shortPort: 8000,
+  });
+
+  setConfigVersion('0.3.0-rc.1', file);
+  const cfg = loadConfig(file);
+  assert.equal(cfg.version, '0.3.0-rc.1');
+  assert.equal(cfg.host, '10.0.0.1');
+  assert.equal(cfg.shortPort, 8000);
+
+  const text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.includes('keep me'));
+  assert.ok(!text.includes('"version": "0.2.0"'));
+});
+
+test('setConfigVersion creates a minimal config and rejects ranges', (t) => {
+  const file = path.join(path.dirname(tempConfig(t)), 'nested', 'dsh-web.config.json');
+  setConfigVersion('1.0.0', file);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).version, '1.0.0');
+  assert.throws(() => setConfigVersion('latest', file), /non-exact/);
 });

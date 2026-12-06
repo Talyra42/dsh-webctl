@@ -14,10 +14,20 @@ import { theme } from './ui/theme.js';
 import { helpText } from './commands/help.js';
 import { restart, start, stop } from './commands/lifecycle.js';
 import { attach, logs, short, status, url } from './commands/inspect.js';
+import { install, prune, runtime as runtimeInfo, update } from './commands/runtime.js';
 import { redirect } from './commands/redirect.js';
 
 function parseArgv(argv) {
-  const options = { color: undefined, unicode: undefined, json: false, help: false, version: false };
+  const options = {
+    color: undefined,
+    unicode: undefined,
+    json: false,
+    help: false,
+    version: false,
+    offline: false,
+    force: false,
+    noArchive: false,
+  };
   const positional = [];
 
   for (const arg of argv) {
@@ -38,6 +48,15 @@ function parseArgv(argv) {
         break;
       case '--json':
         options.json = true;
+        break;
+      case '--offline':
+        options.offline = true;
+        break;
+      case '--force':
+        options.force = true;
+        break;
+      case '--no-archive':
+        options.noArchive = true;
         break;
       case '-h':
       case '--help':
@@ -84,6 +103,14 @@ export async function main(argv = process.argv.slice(2)) {
       return restart(cfg);
     case 'status':
       return status(cfg, { json: options.json });
+    case 'install':
+      return install(cfg, { offline: options.offline, force: options.force, noArchive: options.noArchive });
+    case 'update':
+      return update(cfg, { version: rest[0] });
+    case 'runtime':
+      return runtimeInfo(cfg, { json: options.json });
+    case 'prune':
+      return prune(cfg, rest);
     case 'url':
       return url();
     case 'short':

@@ -1,25 +1,33 @@
 {
   "_doc": [
     "host / port: where `dsh web` listens. Use 127.0.0.1 for local-only access, or a concrete local interface IP (for example a VMware NAT host IP) when a VM must reach it. `dsh web` rejects wildcard addresses.",
-    "package: the package spec passed to npx. `@latest` resolves the latest release on every start; pin a version for reproducible starts.",
+    "package / version: the exact DSH release to run. The runtime is vendored under vendor/, so version ranges and dist-tags are rejected; `dsh-webctl update` is what moves this pin.",
+    "registry: npm registry used by `install` and `update`. The downloaded tarballs are cached under vendor/cache.",
     "cwd: working directory for the `dsh web` process (the default workspace for new sessions). `~` is expanded.",
     "session: tmux session name managed by this script.",
-    "npxPath: optional absolute path to npx; leave empty to resolve from PATH.",
+    "npmPath: optional absolute path to npm; leave empty to resolve from PATH. npm is only used by install/update, never by start.",
     "shortHost / shortPort: the token-free short link. Empty shortHost follows host. The short link 302s to the current token URL.",
+    "autoInstall: when start finds no runtime under vendor/, install the pinned version instead of failing.",
+    "archive: keep a single-file snapshot under vendor/dist/ so a tree can be restored without npm or the network.",
     "extraArgs: extra arguments appended to the `dsh web` command.",
-    "startTimeoutMs / stopTimeoutMs: startup and shutdown wait limits in milliseconds."
+    "startTimeoutMs / stopTimeoutMs / installTimeoutMs: startup, shutdown, and install wait limits in milliseconds."
   ],
   "host": "127.0.0.1",
   "port": 3080,
-  "package": "@deepseek-ai/dsh@latest",
+  "package": "@deepseek-ai/dsh",
+  "version": "0.2.2-rc.5",
+  "registry": "https://registry.npmjs.org",
   "profile": "web",
   "cwd": "~",
   "session": "dsh-web",
-  "npxPath": "",
+  "npmPath": "",
   "shortHost": "",
   "shortPort": 8000,
+  "autoInstall": true,
+  "archive": true,
   "startTimeoutMs": 120000,
   "stopTimeoutMs": 15000,
+  "installTimeoutMs": 600000,
   "logTailLines": 120,
   "extraArgs": []
 }

@@ -1,8 +1,8 @@
 {
   "name": "dsh-webctl",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Unofficial tmux-based lifecycle manager for the DeepSeek Harness Web UI, with a stable token-free short link.",
+  "description": "Unofficial tmux-based lifecycle manager for the DeepSeek Harness Web UI, with a vendored runtime and a stable token-free short link.",
   "type": "module",
   "bin": {
     "dsh-webctl": "./dsh-web.js"
@@ -12,7 +12,7 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=20.11"
+    "node": ">=24.9.0"
   },
   "os": [
     "linux"
